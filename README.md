@@ -27,6 +27,8 @@ Bloodify finds out as you sign in, says so, and offers another way: **Settings â
 
 It needs Premium, takes some more memory, and Spotify may refuse single accounts there too.
 
+There is also **Settings â€º Another way to play**. A program of your own can fetch a song and hand Bloodify the file, instead of Spotify's own keys. Bloodify names no program: you point it at one and give it its arguments. It is asked either before Spotify's keys or only when they are refused.
+
 ## Install
 
 1. Download [`Bloodify-0.2.4-arm64.dmg`](https://github.com/awesamarth/bloodify/releases/latest), open it and drag Bloodify to Applications. (There is a zip too.)
@@ -50,6 +52,7 @@ To check the download: `shasum -a 256 -c Bloodify-0.2.4-arm64.dmg.sha256`
 - Lyrics that follow the song, when Spotify has them; scroll through them, click a line to go there
 - A ten-band equalizer with presets
 - Songs from folders on your Mac: MP3, AAC, ALAC, FLAC, WAV, AIFF
+- Another way to play: a program of your own that fetches a song and writes it as a file, when Spotify won't give Bloodify the keys
 - Media keys and Now Playing in Control Center
 - Five visuals that follow the music, and your own: each is one small text file. They contain fast, flashing light
 
@@ -88,7 +91,7 @@ The library in these pictures is made up.
 
 - The sign-in is in your Keychain, as "Bloodify". Your password never reaches the app.
 - Settings and your library's last state: `~/Library/Application Support/Bloodify`
-- Covers and heard songs: `~/Library/Caches/Bloodify`
+- Covers, heard songs, and what an adapter's program fetched: `~/Library/Caches/Bloodify`
 
 There are no statistics and no trackers. The app talks to Spotify's servers only.
 

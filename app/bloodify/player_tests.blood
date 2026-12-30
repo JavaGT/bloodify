@@ -117,6 +117,23 @@ test "seeking lands on the frame, pausing holds it, the ring has what is heard" 
     }
 }
 
+test "a song fetched by an adapter plays from its file" {
+    provide { std.sys.Host, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Disk.None, librespot.Journal.Quiet } {
+        counting("ad.wav", 40_000, 0, 100)?
+        let b = bench()
+        b.say(.Volume(1.0))
+        // A Spotify song the player asks the library's thread for...
+        b.say(.Play { ticket: 1, uri: "spotify:track:ad", from_ms: 0, paused: false })
+        assert b.errands.len() == 1
+        // ...and the library answers with a file of this Mac.
+        let _ = b.deck.take(.Opened { uri: "spotify:track:ad", source: .File("$T/ad.wav") }, b.ring, b.errands, b.told)
+        b.run(200)
+        assert b.now.ticket == 1 && b.now.playing
+        assert right(b, b.heard.len() / 2 - 1) == 100
+        b.end()
+    }
+}
+
 test "a file that is gone is told, and the next order still plays" {
     provide { std.sys.Host, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Disk.None, librespot.Journal.Quiet } {
         counting("d.wav", 20_000, 0, 100)?

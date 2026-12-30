@@ -8,6 +8,18 @@ pub struct Moved { pub name: str, pub to: f64 }
 @derive(std.Json)
 pub struct SortKept { pub list: str, pub by: u64, pub down: bool }
 
+/// The adapters as they were set.
+@derive(std.Json)
+pub struct SourcesKept {
+    pub on: u64 = 0
+    pub first: u64 = 0
+    pub name: str = "external"
+    pub program: str = ""
+    pub args: str = ""
+    pub dir: str = ""
+    pub out: str = ""
+}
+
 @derive(std.Json)
 pub struct Saved {
     pub place: str = "home"
@@ -28,6 +40,8 @@ pub struct Saved {
     /// Soloist: 1 agreed to, 2 set up, 3 in use; and whether it is heard through us: 1 yes, 2 no.
     pub solo: u64 = 0
     pub solo_hears: u64 = 0
+    /// The adapters.
+    pub sources: SourcesKept = SourcesKept {}
     pub keys_for: str = ""
     pub told_for: str = ""
     pub searches: Vec<str> = []
@@ -72,6 +86,7 @@ pub fn State.saved(s: State) -> Saved {
         look: if s.looks.at < s.looks.all.len() { s.looks.all[s.looks.at].id.clone() } else { s.look_wanted.clone() },
         folders: s.folders.clone(), guest: s.guest, solo: if s.solo.on { 3 } else if s.solo.done { 2 } else if s.solo.begun { 1 } else { 0 }, keys_for: "${s.keys_for}", told_for: "${s.told_for}", solo_hears: match s.solo.settled { .Yes => 1, .No => 2, _ => 0 }, searches: s.searches.clone(), from: s.queue.from.clone(), from_name: s.queue.from_name.clone(), at_ms: s.play.at_ms, went: [x for x in s.went],
     }
+    x.sources = SourcesKept { on: if s.sources.on { 1 } else { 0 }, first: if s.sources.first { 1 } else { 0 }, name: s.sources.name.clone(), program: s.sources.program.clone(), args: s.sources.args.clone(), dir: s.sources.dir.clone(), out: s.sources.out.clone() }
     x.shuffled = [u.clone() for u in s.shuffled.items_view()]
     for u in s.sorts.keys_view() { if s.sorts.get_cloned(u) is .Some(o) { x.sorts.push(SortKept { list: u.clone(), by: COLS.find_index({ c => c == o.by }) ?? 0, down: o.down }) } }
     for b in s.eq.bands { x.eq.push(b) }
@@ -120,6 +135,7 @@ pub fn State.restore(mut s: State, x: Saved) {
     s.folders = x.folders.clone()
     s.guest = x.guest
     s.solo = SoloView { begun: x.solo > 0, done: x.solo > 1, on: x.solo == 3, settled: if x.solo_hears == 1 { .Yes } else if x.solo_hears == 2 { .No } else { .Unknown } }
+    s.sources = SourcesView { on: x.sources.on == 1, first: x.sources.first == 1, name: x.sources.name.clone(), program: x.sources.program.clone(), args: x.sources.args.clone(), dir: x.sources.dir.clone(), out: x.sources.out.clone() }
     s.keys_for = std.num.parse_u64(x.keys_for) ?? 0
     s.told_for = std.num.parse_u64(x.told_for) ?? 0
     if x.guest { s.who = .Guest }

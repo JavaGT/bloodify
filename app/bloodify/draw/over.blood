@@ -319,6 +319,7 @@ fn draw_halt(mut v: ui.View<Msg>, s: State, h: Halt) {
             v.row("more", ui.Box { h: px(20.0), gap: 18.0 }) { v =>
                 let quiet = type_of(14.0, MEDIUM, FAINT)
                 if no && !s.in_panel && !s.solo.on { words_button(mut v, "who", "Use another account", quiet, .HaltAccount) }
+                if no && !s.in_panel && !s.sources.on { words_button(mut v, "ext", "Another way to play", quiet, .SourcesOpen) }
                 if no { words_button(mut v, "why", "Why?", quiet, .HaltWhy) }
                 words_button(mut v, "copy", if h.copied { "Copied" } else { "Copy details" }, quiet, .HaltDetails)
             }

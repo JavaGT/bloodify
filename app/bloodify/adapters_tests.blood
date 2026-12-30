@@ -1,0 +1,42 @@
+namespace bloodify
+
+test "a Spotify address becomes the page a fetcher reads" {
+    assert track_page("spotify:track:4cOdK2wGLETKBW3PvgPWqT") == .Some("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT")
+    assert track_page("spotify:episode:abc") == .Some("https://open.spotify.com/episode/abc")
+    assert track_page("spotify:album:abc") == .None
+    assert track_page("spotify:artist:abc") == .None
+    assert track_page("spotify:track:") == .None
+    assert track_page("file:/x.mp3") == .None
+    assert track_page("") == .None
+}
+
+test "each fetched track gets a folder of its own" {
+    assert place("/c", "spotify:track:abc") == "/c/track-abc"
+    assert place("/c", "spotify:episode:abc") == "/c/episode-abc"
+    assert place("/c", "junk") == "/c/track-"
+}
+
+test "the forms sound.File plays" {
+    assert playable("/a/b.m4a") && playable("/a/b.flac") && playable("/a/b.mp3") && playable("b.wav") && playable("b.aiff")
+    assert !playable("/a/b.ogg") && !playable("/a/b") && !playable("")
+}
+
+test "arguments are filled in and read apart" {
+    assert args_for(["--out", "{out}", "{page}"], "P", "O") == ["--out", "O", "P"]
+    assert args_for([], "P", "O") == []
+    assert args_of("--a  {page}\n--b") == ["--a", "{page}", "--b"]
+    assert args_of("   ") == []
+    assert args_of("") == []
+}
+
+test "only an adapter that is on is asked, and it writes under the root" {
+    let off = Sources { external: External { on: false, program: "/bin/x" } }
+    assert off.adapters().is_empty()
+    let on = Sources { root: "/c/adapters", external: External { on: true, program: "/bin/x" } }
+    let all = on.adapters()
+    assert all.len() == 1
+    match all[0] { .External(x) => assert x.out == "/c/adapters" }
+    // A place of its own wins over the root.
+    let own = Sources { root: "/c/adapters", external: External { on: true, program: "/bin/x", out: "/mine" } }
+    match own.adapters()[0] { .External(x) => assert x.out == "/mine" }
+}

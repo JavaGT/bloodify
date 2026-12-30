@@ -85,6 +85,8 @@ pub fn Hands.pass(mut h: Hands, mut s: State, library: std.sync.Channel<ToLibrar
             x => { let _ = library.try_send(.Ask(x)) }
         }
     }
+    let sources = std.mem.replace(mut s.sources_asks, [])
+    for x in move sources { let _ = library.try_send(.Sources(x)) }
     let orders = std.mem.replace(mut s.orders, [])
     for o in move orders {
         h.nth += 1

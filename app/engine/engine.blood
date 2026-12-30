@@ -55,7 +55,7 @@ fn fetch_on(dir: str, made_up: str, inbox: std.sync.Channel<str>, out: std.sync.
     }
 }
 
-pub bundle World = { librespot.World, bloodify.MacAny, bloodify.MacWindow, sound.Mac, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, EngineMac, EngineBell, EngineLog }
+pub bundle World = { librespot.World, bloodify.MacAny, bloodify.MacWindow, sound.Mac, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, EngineMac, EngineBell, EngineLog }
 
 /// Answers what the program ends with: 0 after a proper end or when there is another one already.
 pub fn run(move mode: Mode) -> u8 needs { World } {
@@ -100,6 +100,9 @@ pub fn run(move mode: Mode) -> u8 needs { World } {
         let t1 = fork { provide { sound.Mac } { bloodify.play_on(silent, deck, library, told, now, ring) { EngineBell.wake() } } }
         // Read first: the session is opened with the song from the last time.
         let s = bloodify.State.started(mode.state)
+        // Where an adapter's fetched tracks lie: one folder each, under this engine's own cache.
+        s.sources.root = "${mode.cache}/adapters"
+        let _ = library.try_send(.Sources(s.sources.sources()))
         let first = if s.restored() is .Some((uri, ms)) {
             let _ = deck.try_send(.Prime { uri: uri.clone(), ms })
             uri

@@ -36,6 +36,10 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         s.solo_on_(m, mut cmds)
         return
     }
+    if m is .SourcesOpen | .SourcesClose | .SourcesGo | .SourcesUse(_) | .SourcesFirst(_) | .SourcesText { .. } {
+        s.sources_on_(m, mut cmds)
+        return
+    }
     match move m {
         .Nothing | .Tick => {}
         .Go(p) => if p is .Search { s.ask(mut cmds) } else { s.go(p) }
@@ -358,6 +362,7 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Close => {
             if s.side_menu { s.side_menu = false } else if s.menu is .Some(_) || s.palette is .Some(_) || s.dialog is .Some(_) || s.adder is .Some(_) { s.close_all() }
             else if s.solo.open { s.solo_on_(.SoloClose, mut cmds) }
+            else if s.sources.open { s.sources_on_(.SourcesClose, mut cmds) }
             else if s.halt is .Some(_) { s.happen(.HaltClose, mut cmds) }
             else if s.side_find { s.happen(.SideFind(false), mut cmds) }
             else if s.eq_open { s.eq_open = false }
@@ -405,6 +410,7 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .ClearSongs => s.asks.push(.Kept { clear: true })
         .Waited => s.waited()
         .SoloOpen | .SoloClose | .SoloGo | .SoloText(_) | .SoloDeaf | .SoloUse(_) | .SoloRekey | .SoloRemove | .SoloWaited => {}
+        .SourcesOpen | .SourcesClose | .SourcesGo | .SourcesUse(_) | .SourcesFirst(_) | .SourcesText { .. } => {}
         .HaltAgain => {
             s.halt = .None
             if s.play.trouble.is_empty() { return }

@@ -1,0 +1,101 @@
+/// Another way of playing a song: a program of the person's own that fetches it and writes a file. Modelled on the Soloist
+/// entry: a line in the settings, and a small page over the window for its places.
+namespace bloodify
+
+fn State.sources_on_(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .SourcesOpen => {
+            s.close_all()
+            s.halt = .None
+            s.sources.open = true
+            s.sources.bad = ""
+        }
+        .SourcesClose => s.sources.open = false
+        .SourcesGo => {
+            let name = s.sources.name.trim().clone()
+            let program = s.sources.program.trim().clone()
+            let dir = s.sources.dir.trim().clone()
+            let out = s.sources.out.trim().clone()
+            if program.is_empty() {
+                s.sources.bad = "The program to run is needed"
+            } else {
+                s.sources.name = if name.is_empty() { "external" } else { name }
+                s.sources.program = program
+                s.sources.dir = dir
+                s.sources.out = out
+                s.sources.on = true
+                s.sources.bad = ""
+                s.sources.open = false
+                let src = s.sources.sources()
+                s.sources_asks.push(src)
+                s.say("Songs Spotify won't play come from your own program now", .Plain, mut cmds)
+            }
+        }
+        .SourcesUse(on) => {
+            s.sources.on = on
+            let src = s.sources.sources()
+            s.sources_asks.push(src)
+        }
+        .SourcesFirst(on) => {
+            s.sources.first = on
+            let src = s.sources.sources()
+            s.sources_asks.push(src)
+        }
+        .SourcesText { which, text } => {
+            s.sources.bad = ""
+            match which {
+                "name" => s.sources.name = text.clone(),
+                "program" => s.sources.program = text.clone(),
+                "args" => s.sources.args = text.clone(),
+                "dir" => s.sources.dir = text.clone(),
+                "out" => s.sources.out = text.clone(),
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+/// One place of the settings, written in.
+priv fn source_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: (move str) -> Msg) {
+    v.field(key, label, value, ui.FieldSpec { h: px(38.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.08)), border_w: 0.0, color: .Some(ink(TEXT)), caret_ink: .Some(ink(BRIGHT)), pad: in_field(12.0, 38.0, 14.5), font: ui.Font.sized(14.5, REGULAR) }) }, send)
+}
+
+fn draw_sources(mut v: ui.View<Msg>, look: Look, s: State) {
+    draw_behind(mut v, 0.78)
+    let w = std.f32.min(560.0, s.w - 40.0)
+    let h: f32 = 552.0
+    float(mut v, "sources", (s.w - w) * 0.5, std.f32.max((s.h - h) * 0.44, 8.0), w, h) { v =>
+        v.col("in", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets { left: 32.0, top: 26.0, right: 32.0, bottom: 22.0 } }) { v =>
+            v.text_box("t", "Another way to play", .Fill, px(40.0), v.style(type_of(28.0 * look.title, TITLES, 0xffffff)))
+            v.describe_heading()
+            v.text_box("x", "A program of your own fetches one song and writes it as a file. It is given the song's page and a folder of its own; what it writes there is played, so it needs no Spotify key.", .Fill, px(56.0), v.style(type_of(15.0, REGULAR, 0xc9bfc1)))
+            v.spacer("b", .Fill, px(4.0))
+            source_field(mut v, "name", "Name", s.sources.name) { move t => .SourcesText { which: "name", text: t } }
+            source_field(mut v, "program", "Program", s.sources.program) { move t => .SourcesText { which: "program", text: t } }
+            source_field(mut v, "dir", "Run it in (optional)", s.sources.dir) { move t => .SourcesText { which: "dir", text: t } }
+            source_field(mut v, "out", "Write to (optional)", s.sources.out) { move t => .SourcesText { which: "out", text: t } }
+            v.spacer("c", .Fill, px(2.0))
+            v.row("first", ui.Box { h: px(34.0), align: .Center }) { v =>
+                switch(mut v, s.way(), "f", "arrow.up.arrow.down", "Ask it before Spotify's own keys", lamp(s.sources.first), 38.0, 17.0, .SourcesFirst(!s.sources.first))
+            }
+            v.text_box("a0", "Arguments, apart. {page} is the song's page and {out} the folder it writes in.", .Fill, px(20.0), v.style(type_of(13.5, REGULAR, DIM)))
+            source_field(mut v, "args", "Arguments", s.sources.args) { move t => .SourcesText { which: "args", text: t } }
+            line(mut v, "bad", s.sources.bad, .Fill, type_of(14.0, REGULAR, BRIGHT))
+            v.row("deeds", ui.Box { h: .Fill, gap: 16.0, align: .End }) { v =>
+                words_button(mut v, "no", "Cancel", type_of(14.5, MEDIUM, DIM), .SourcesClose)
+                pill(mut v, "go", "Save", "", true, .SourcesGo)
+            }
+        }
+    }
+}
+
+/// Its line in the settings.
+fn draw_sources_row(mut v: ui.View<Msg>, s: State) {
+    let quiet = type_of(14.5, MEDIUM, DIM)
+    v.row("sources", ui.Box { h: px(68.0), gap: 16.0, align: .Center }) { v =>
+        setting(mut v, "s", "Another way to play", if !s.sources.on { "A program of your own that fetches a song and writes it as a file" } else if s.sources.first { "Asked before Spotify's own keys" } else { "In use when Spotify refuses a song" })
+        if s.sources.on { words_button(mut v, "set", "Settings", quiet, .SourcesOpen) }
+        pill(mut v, "b", if s.sources.on { "Turn off" } else { "Set it up" }, "", false, if s.sources.on { .SourcesUse(false) } else { .SourcesOpen })
+    }
+}

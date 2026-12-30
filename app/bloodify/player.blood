@@ -12,7 +12,7 @@ pub enum ToPlayer {
     Prime { uri: str, ms: u64 }
     /// A song may be wanted soon: the pointer is on it.
     Warm(str)
-    Opened { uri: str, song: librespot.Song }
+    Opened { uri: str, source: Source }
     NotOpened { uri: str, why: str, passing: bool, refused: Refused = .No }
     Quit
 }
@@ -95,7 +95,7 @@ linear struct Reel {
     over: bool
 }
 
-priv struct Parked { uri: str, song: librespot.Song }
+priv struct Parked { uri: str, source: Source }
 @derive(Eq) priv struct Wanted { ticket: u64, uri: str, from_ms: u64, paused: bool, since: u64 }
 
 /// Songs kept open besides the one that plays: the next one, and the one that was pressed last. Each holds its file as
@@ -172,7 +172,7 @@ pub fn Deck.close(move d: Deck) needs { sound.Mac, librespot.Web, librespot.Disk
     let Deck { speaker, reel, parked, .. } = move d
     if move speaker is .Some(s) { sound.Speaker.close(move s) }
     if move reel is .Some(r) { Reel.close(move r) }
-    for p in mut parked { p.song.close() }
+    for p in parked { close_source(move p.source) }
 }
 
 priv fn Reel.put_file(mut r: Reel, move f: sound.File) needs { sound.Mac } {
@@ -237,7 +237,13 @@ priv fn Deck.tend(mut d: Deck) needs { DeckWorld } {
     }
     if t >= d.tend_next_at {
         d.tend_next_at = std.u64.MAX
-        if d.next is .Some((_, uri)) { for p in mut d.parked { if p.uri == uri { d.tend_next_at = moment(t, p.song.tend()) } } }
+        if d.next is .Some((_, uri)) {
+            let i = d.parked.find_index({ p => p.uri == uri }) ?? return
+            let taken = (try d.parked.remove(i)).ok() ?? return
+            let (at, source) = taken.source.tend()
+            d.tend_next_at = moment(t, at)
+            d.parked.push(Parked { uri: taken.uri.clone(), source })
+        }
     }
 }
 
@@ -261,15 +267,15 @@ pub fn Deck.take(mut d: Deck, move m: ToPlayer, ring: std.sync.Mutex<Ring>, erra
             d.nth = nth
             d.obey(o, ring, errands, told)
         }
-        .Opened { uri, song } => {
+        .Opened { uri, source } => {
             d.asked.retain { x => x != uri }
             // One that went on after a failure of the network goes back to its place.
             let want = d.want.clone()
             if want is .Some(w) && w.uri == uri {
                 d.want = .None
-                d.begin(w, [song], ring, told)
+                d.begin(w, move source, ring, told)
             } else {
-                d.park(uri, move song)
+                d.park(uri, move source)
             }
         }
         .NotOpened { uri, why, passing, refused } => {
@@ -313,21 +319,22 @@ priv fn Deck.obey(mut d: Deck, o: Order, ring: std.sync.Mutex<Ring>, errands: st
             let w = Wanted { ticket, uri: uri.clone(), from_ms, paused, since: std.sys.Clock.now() }
             // The same song again needs no opening.
             let same = if d.reel is .Some(r) { r.uri == uri && !r.song.is_empty() } else { false }
-            let song: Vec<librespot.Song> = []
+            let held: Option<Source> = .None
             if same {
                 let old = std.mem.replace(mut d.reel, .None)
                 if move old is .Some(r) {
                     let Reel { song: g, file, .. } = move r
-                    song = g
+                    held = .Some(.Stream(g))
                     if move file is .Some(f) { sound.File.close(move f) }
                 }
             } else {
                 d.drop_reel()
-                song = d.unpark(uri)
+                held = d.unpark(uri)
             }
             d.heard_ticket = ticket
             d.base = from_ms * 441 / 10
-            if !song.is_empty() || uri.starts_with("file:") { d.begin(w, song, ring, told) } else {
+            let source: Option<Source> = if held is .Some(_) { held } else if uri.starts_with("file:") { .Some(.File(uri.replace("file:", ""))) } else { .None }
+            if source is .Some(x) { d.begin(w, x, ring, told) } else {
                 d.want = .Some(w)
                 if d.calm_at == 0 { d.ask(uri, errands) }
             }
@@ -356,7 +363,7 @@ priv fn Deck.obey(mut d: Deck, o: Order, ring: std.sync.Mutex<Ring>, errands: st
                 if next == uri { d.put_reel(move r) } else {
                     let Reel { song, file, .. } = move r
                     if move file is .Some(f) { sound.File.close(move f) }
-                    if (try song.pop()).ok() is .Some(x) { d.park(next, move x) }
+                    if (try song.pop()).ok() is .Some(x) { d.park(next, .Stream([x])) }
                 }
             }
             // Should another one have been chosen to follow meanwhile, it is that.
@@ -382,25 +389,25 @@ priv fn Deck.obey(mut d: Deck, o: Order, ring: std.sync.Mutex<Ring>, errands: st
 }
 
 /// Keeps a song open for later, and closes what is too many.
-priv fn Deck.park(mut d: Deck, uri: str, move song: librespot.Song) needs { DeckWorld } {
-    d.parked.push(Parked { uri: uri.clone(), song })
+priv fn Deck.park(mut d: Deck, uri: str, move source: Source) needs { DeckWorld } {
+    d.parked.push(Parked { uri: uri.clone(), source })
     while d.parked.len() > PARKED_MOST {
         let keep = if d.next is .Some((_, u)) { u.clone() } else { "" }
         let i = if d.parked[0].uri == keep { 1u64 } else { 0 }
         let p = (try d.parked.remove(i)).ok() ?? break
-        p.song.close()
+        close_source(move p.source)
     }
 }
 
-/// The song if it is open already.
-priv fn Deck.unpark(mut d: Deck, uri: str) -> Vec<librespot.Song> {
-    let i = d.parked.find_index({ p => p.uri == uri }) ?? return []
-    let p = (try d.parked.remove(i)).ok() ?? return []
-    [p.song]
+/// The samples if they are open already.
+priv fn Deck.unpark(mut d: Deck, uri: str) -> Option<Source> {
+    let i = d.parked.find_index({ p => p.uri == uri }) ?? return .None
+    let p = (try d.parked.remove(i)).ok() ?? return .None
+    .Some(p.source)
 }
 
 /// Threads a song: from now on `fill` finds its samples.
-priv fn Deck.begin(mut d: Deck, w: Wanted, move song: Vec<librespot.Song>, ring: std.sync.Mutex<Ring>, told: std.sync.Channel<Told>) needs { DeckWorld } {
+priv fn Deck.begin(mut d: Deck, w: Wanted, move source: Source, ring: std.sync.Mutex<Ring>, told: std.sync.Channel<Told>) needs { DeckWorld } {
     d.drop_reel()
     if d.speaker is .None {
         let got = try { Option.Some(if d.silent { sound.Speaker.silent(sound.ROOM)? } else { sound.Speaker.open(sound.ROOM)? }) } catch { e => {
@@ -412,7 +419,7 @@ priv fn Deck.begin(mut d: Deck, w: Wanted, move song: Vec<librespot.Song>, ring:
         if d.speaker is .Some(s) { s.volume(d.volume) }
     }
     if d.speaker is .None { return }
-    let r = try { open_reel(w.ticket, w.uri, move song)? } catch { e => {
+    let r = try { open_reel(w.ticket, w.uri, move source)? } catch { e => {
         let _ = told.try_send(.Failed { ticket: w.ticket, why: "$e", passing: false, refused: .No })
         return
     } }
@@ -427,10 +434,33 @@ priv fn Deck.begin(mut d: Deck, w: Wanted, move song: Vec<librespot.Song>, ring:
     if w.ticket == 0 { let _ = told.try_send(.Primed) }
 }
 
-priv fn open_reel(ticket: u64, uri: str, move song: Vec<librespot.Song>) -> Reel needs { DeckWorld } fails { sound.Error } {
-    let file: Option<sound.File> = if uri.starts_with("file:") { .Some(sound.File.open(uri.replace("file:", ""))?) } else { .None }
-    for g in mut song { if g.position() != 0 { g.seek(0) } }
-    Reel { ticket, uri: uri.clone(), song, file: move file, decoder: vorbis.Decoder.new(), base: 0, over: false }
+priv fn open_reel(ticket: u64, uri: str, move source: Source) -> Reel needs { DeckWorld } fails { sound.Error } {
+    match move source {
+        .Stream(gs) => {
+            for g in mut gs { if g.position() != 0 { g.seek(0) } }
+            Reel { ticket, uri: uri.clone(), song: gs, file: .None, decoder: vorbis.Decoder.new(), base: 0, over: false }
+        }
+        .File(path) => Reel { ticket, uri: uri.clone(), song: [], file: .Some(sound.File.open(path)?), decoder: vorbis.Decoder.new(), base: 0, over: false },
+    }
+}
+
+/// Lets go of samples that were never played.
+priv fn close_source(move s: Source) needs { librespot.Web, librespot.Disk } {
+    match move s {
+        .Stream(gs) => for g in mut gs { g.close() },
+        .File(_) => {},
+    }
+}
+
+/// How long until these samples want bringing to the disk again, and the samples themselves; a file needs nothing.
+priv fn Source.tend(move s: Source) -> (u64, Source) needs { DeckWorld } {
+    match move s {
+        .Stream(gs) => {
+            let at = if gs.is_empty() { 0 } else { gs[0].tend() }
+            (at, .Stream(gs))
+        }
+        .File(path) => (0, .File(path)),
+    }
 }
 
 priv fn Deck.seek(mut d: Deck, ms: u64, ring: std.sync.Mutex<Ring>) needs { DeckWorld } {
@@ -597,10 +627,12 @@ pub fn Deck.fill(mut d: Deck, ring: std.sync.Mutex<Ring>, errands: std.sync.Chan
 /// The reel is at its end: threads the next one behind it if it is here. Answers whether there is more to write.
 priv fn Deck.follow(mut d: Deck, move old: Reel, told: std.sync.Channel<Told>) -> bool needs { DeckWorld } {
     if d.follows is .None && d.next is .Some((ticket, uri)) {
-        let song = d.unpark(uri)
-        if uri == old.uri && song.is_empty() { song = std.mem.replace(mut old.song, []) }
-        if !song.is_empty() || uri.starts_with("file:") {
-            let made = try { Option.Some(open_reel(ticket, uri, move song)?) } catch { e => {
+        let held = d.unpark(uri)
+        let source: Option<Source> = if held is .Some(_) { held } else if uri == old.uri && !old.song.is_empty() {
+            .Some(.Stream(std.mem.replace(mut old.song, [])))
+        } else if uri.starts_with("file:") { .Some(.File(uri.replace("file:", ""))) } else { .None }
+        if source is .Some(x) {
+            let made = try { Option.Some(open_reel(ticket, uri, x)?) } catch { e => {
                 let _ = told.try_send(.Failed { ticket, why: "$e", passing: false, refused: .No })
                 .None
             } }

@@ -5,6 +5,8 @@ namespace bloodify
 pub enum ToLibrary {
     Ask(Ask)
     Errand(Errand)
+    /// The ways of getting a track's samples that the person has set.
+    Sources(Sources)
     /// The window has let go of these lists, and of the songs with these addresses.
     Forget { lists: Vec<str>, songs: Vec<str> }
     Quit
@@ -20,6 +22,8 @@ priv struct Job { uri: str, rows: Vec<There>, marks: Vec<str>, at: u64 }
 
 struct Desk {
     config: librespot.Config
+    /// The ways of getting a track's samples besides Spotify's own keys.
+    sources: Sources = Sources {}
     pending: Vec<ToLibrary> = []
     /// Everything read about songs so far.
     songs: Known = Known {}
@@ -86,11 +90,11 @@ fn number_of(uri: str) -> u64 {
 @derive(Copy, Eq) enum After { Quit, SignedOut, Again }
 
 /// The world of the library's thread.
-pub bundle LibraryWorld = { librespot.World, std.sys.Clock }
+pub bundle LibraryWorld = { librespot.World, std.sys.Clock, std.sys.Fs, std.sys.Process }
 
 
 /// The thread.
-pub fn library_on(move config: librespot.Config, first: str, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>, deck: std.sync.Channel<ToPlayer>, browse: str -> (), wake: () -> ()) needs { librespot.World } {
+pub fn library_on(move config: librespot.Config, first: str, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>, deck: std.sync.Channel<ToPlayer>, browse: str -> (), wake: () -> ()) needs { LibraryWorld } {
     let d = Desk { config }
     // Its key is asked for with the sign-in: the song that is to play at once.
     let song: Option<librespot.Uri> = if first.is_empty() || first.starts_with("file:") { .None } else { (try librespot.Uri.parse(first)).ok() }
@@ -116,7 +120,7 @@ pub fn library_on(move config: librespot.Config, first: str, inbox: std.sync.Cha
             if after is .SignedOut {
                 librespot.sign_out() ?? {}
                 librespot.Disk.clear()
-                d = Desk { config: d.config.clone() }
+                d = Desk { config: d.config.clone(), sources: d.sources.clone() }
                 let _ = news.try_send(.SignedOut)
                 wake()
             }
@@ -138,6 +142,10 @@ pub fn library_on(move config: librespot.Config, first: str, inbox: std.sync.Cha
                 if x is .Quit { return }
                 if x is .Errand(_) {
                     if move x is .Errand(e) { turn_away(e, deck, out) }
+                    continue
+                }
+                if x is .Sources(_) {
+                    if move x is .Sources(s) { d.sources = s }
                     continue
                 }
                 if x is .Ask(a) {
@@ -190,7 +198,7 @@ priv fn Desk.sign_in(mut d: Desk, news: std.sync.Channel<News>, browse: str -> (
 }
 
 /// Works for the window and the player until it is over.
-priv fn Desk.serve(mut d: Desk, mut s: librespot.Session, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>, deck: std.sync.Channel<ToPlayer>, wake: () -> ()) -> After needs { librespot.World } {
+priv fn Desk.serve(mut d: Desk, mut s: librespot.Session, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>, deck: std.sync.Channel<ToPlayer>, wake: () -> ()) -> After needs { LibraryWorld } {
     // The player's songs come before everything: the one from the last time waits to be made ready.
     loop {
         let m = std.Result.ok(inbox.try_recv())
@@ -200,6 +208,7 @@ priv fn Desk.serve(mut d: Desk, mut s: librespot.Session, inbox: std.sync.Channe
         if move d.pick() is .Some(x) {
             match move x {
                 .Errand(e) => d.run(mut s, e, deck)
+                .Sources(src) => d.sources = src
                 .Quit => return .Quit
                 _ => {}
             }
@@ -250,6 +259,7 @@ priv fn Desk.serve(mut d: Desk, mut s: librespot.Session, inbox: std.sync.Channe
             match move x {
                 .Errand(e) => d.run(mut s, e, deck)
                 .Ask(a) => d.answer(mut s, a, news)
+                .Sources(src) => d.sources = src
                 .Forget { lists, songs } => d.forget(lists, songs)
                 .Quit => {}
             }
@@ -395,24 +405,14 @@ priv fn Desk.pick(mut d: Desk) -> Option<ToLibrary> {
     .Some(x)
 }
 
-priv fn Desk.run(mut d: Desk, mut s: librespot.Session, e: Errand, deck: std.sync.Channel<ToPlayer>) needs { librespot.World } {
+priv fn Desk.run(mut d: Desk, mut s: librespot.Session, e: Errand, deck: std.sync.Channel<ToPlayer>) needs { LibraryWorld } {
     match e {
-        .Open(uri) => {
-            let out: ToPlayer = try { .Opened { uri: uri.clone(), song: s.song(librespot.Uri.parse(uri)?)? } } catch { x => {
-                if x is .KeyRefused && s.account_refused() && !d.tried.contains(uri) {
-                    d.tried.push(uri.clone())
-                    d.refusals += 1
-                }
-                let refused: Refused = if x is .KeyRefused { if s.account_refused() { .Account } else { .Now } } else { .No }
-                .NotOpened { uri: uri.clone(), why: say_error(x), passing: x.is_passing(), refused }
-            } }
-            let _ = deck.try_send(out)
-        }
+        .Open(uri) => { let _ = deck.try_send(d.open_track(mut s, uri)) }
         .Renew { uri, song } => {
             let g = song.clone()
             let out: ToPlayer = try {
                 s.renew(mut g)?
-                .Opened { uri: uri.clone(), song: g }
+                .Opened { uri: uri.clone(), source: .Stream([g]) }
             } catch { x => {
                 g.close()
                 .NotOpened { uri: uri.clone(), why: say_error(x), passing: x.is_passing() }
@@ -420,6 +420,43 @@ priv fn Desk.run(mut d: Desk, mut s: librespot.Session, e: Errand, deck: std.syn
             let _ = deck.try_send(out)
         }
     }
+}
+
+/// The samples for one song: Spotify's own keys and the adapters, in the order the person set.
+priv fn Desk.open_track(mut d: Desk, mut s: librespot.Session, uri: str) -> ToPlayer needs { LibraryWorld } {
+    if d.sources.order is .AdaptersFirst {
+        if d.try_adapters(uri) is .Some(source) { return .Opened { uri: uri.clone(), source } }
+    }
+    let stream: Result<Source, librespot.Error> = try { .Ok(.Stream([s.song(librespot.Uri.parse(uri)?)?])) } catch { x => .Err(x) }
+    match stream {
+        .Ok(source) => .Opened { uri: uri.clone(), source },
+        .Err(x) => {
+            // Spotify refused this one: another way, if one is on.
+            if d.sources.order is .SpotifyFirst {
+                if d.try_adapters(uri) is .Some(source) { return .Opened { uri: uri.clone(), source } }
+            }
+            if x is .KeyRefused && s.account_refused() && !d.tried.contains(uri) {
+                d.tried.push(uri.clone())
+                d.refusals += 1
+            }
+            let refused: Refused = if x is .KeyRefused { if s.account_refused() { .Account } else { .Now } } else { .No }
+            .NotOpened { uri: uri.clone(), why: say_error(x), passing: x.is_passing(), refused }
+        },
+    }
+}
+
+/// The first adapter that has this track, or none. One that cannot is written to the journal and passed over.
+priv fn Desk.try_adapters(d: Desk, uri: str) -> Option<Source> needs { LibraryWorld } {
+    let all = d.sources.adapters()
+    for a in move all {
+        let name = a.name()
+        match a.open(uri) {
+            .Got(source) => return .Some(source),
+            .No => {}
+            .Failed(why) => librespot.Journal.note("$name: $why"),
+        }
+    }
+    .None
 }
 
 priv fn tell_kept(clear: bool, news: std.sync.Channel<News>) needs { librespot.Disk } {

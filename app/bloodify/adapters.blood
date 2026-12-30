@@ -1,0 +1,185 @@
+/// Where a track's samples come from, and the ways of getting them besides Spotify's own. An adapter is asked for a Spotify
+/// URI and answers with a `Source` or declines; the library's thread asks them in the order the person set.
+namespace bloodify
+
+/// Where a song's samples come from.
+pub enum Source {
+    /// Decrypted Ogg Vorbis, as Spotify sends it.
+    Stream(Vec<librespot.Song>)
+    /// A file on this Mac, played through the system's own decoders.
+    File(str)
+}
+
+/// In which order the library's thread tries the ways of getting a track's samples.
+@derive(Copy, Eq, Show)
+pub enum Policy {
+    /// Spotify's own keys first; another way only when it refuses them.
+    SpotifyFirst
+    /// The adapters first; Spotify when none of them has the track.
+    AdaptersFirst
+}
+
+/// What an adapter answers when it is asked for a track.
+pub enum Answer {
+    /// Here are its samples.
+    Got(Source)
+    /// Not for me: not a track I take, or nothing I can do now.
+    No
+    /// I tried and could not; these words are for the person.
+    Failed(str)
+}
+
+/// A way of getting a track's samples besides Spotify's own.
+pub enum Adapter {
+    /// Runs a program that fetches one track and writes it as a file of this Mac.
+    External(External)
+}
+
+/// A program that fetches one track and writes it as a file. It is given the track's page and a folder of its own to write
+/// in; what it writes there is played. The program is the person's own, so this seam names none.
+pub struct External {
+    /// The person has switched it on.
+    pub on: bool = false
+    /// Its name, for the settings and the journal.
+    pub name: str = "external"
+    /// The program to run.
+    pub program: str = ""
+    /// Its arguments, one to a word. `{page}` is the track's page and `{out}` the folder to write in.
+    pub args: Vec<str> = []
+    /// The folder to run it in; "" for this Mac's own.
+    pub dir: str = ""
+    /// Where it writes; "" for the usual place under this Mac's cache.
+    pub out: str = ""
+}
+
+/// What the library's thread consults, besides Spotify's own keys.
+pub struct Sources {
+    pub order: Policy = .SpotifyFirst
+    /// Where fetched tracks lie, under which each track gets a folder of its own; "" to write beside the app.
+    pub root: str = ""
+    pub external: External = External {}
+}
+
+/// The world an adapter runs in: a program to run, a disk, and a clock.
+pub bundle AdapterWorld = { std.sys.Process, std.sys.Fs, std.sys.Clock, librespot.Journal }
+
+/// So long a fetcher may take over one track.
+const FETCH_MOST: u64 = 120_000_000_000
+
+/// The adapters that are switched on. A place of its own wins over `root`.
+pub fn Sources.adapters(s: Sources) -> Vec<Adapter> {
+    if !s.external.on { return [] }
+    let x = if s.external.out.is_empty() { External { out: s.root.clone(), ..s.external.clone() } } else { s.external.clone() }
+    [.External(x)]
+}
+
+/// Its name, for the settings and the journal.
+pub fn Adapter.name(a: Adapter) -> str { match a { .External(x) => x.name.clone() } }
+
+/// The samples this adapter has for `uri`, or why it has none.
+pub fn Adapter.open(move a: Adapter, uri: str) -> Answer needs { AdapterWorld } {
+    match move a { .External(x) => x.fetch(uri) }
+}
+
+/// The page a Spotify URI names, as a fetcher reads it: a link, not an address.
+pub fn track_page(uri: str) -> Option<str> {
+    let p = uri.split(":")
+    if p.len() != 3 || p[0] != "spotify" { return .None }
+    let kind = p[1].clone()
+    if !(kind == "track" || kind == "episode") { return .None }
+    let id = p[2].clone()
+    if id.is_empty() { return .None }
+    .Some("https://open.spotify.com/$kind/$id")
+}
+
+/// Where one fetched track is kept: a folder of its own, so that what a fetcher wrote can be found again and played without
+/// asking Spotify a second time.
+pub fn place(out: str, uri: str) -> str {
+    let p = uri.split(":")
+    let kind = if p.len() == 3 { p[1].clone() } else { "track" }
+    let id = if p.len() == 3 { p[2].clone() } else { "" }
+    "$out/$kind-$id"
+}
+
+/// Whether `sound.File` plays a file with this name: the forms it takes.
+pub fn playable(path: str) -> bool {
+    path.ends_with(".mp3") || path.ends_with(".m4a") || path.ends_with(".aac") || path.ends_with(".alac")
+        || path.ends_with(".flac") || path.ends_with(".wav") || path.ends_with(".aiff") || path.ends_with(".aif")
+}
+
+/// The arguments for one track, `{page}` and `{out}` filled in.
+pub fn args_for(args: Vec<str>, page: str, out: str) -> Vec<str> {
+    let filled: Vec<str> = []
+    for a in args { filled.push(a.replace("{page}", page).replace("{out}", out)) }
+    filled
+}
+
+/// Arguments as they are written in the settings: apart, blank words left out.
+pub fn args_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in text.replace("\t", " ").replace("\n", " ").split(" ") {
+        let w = a.trim()
+        if !w.is_empty() { out.push(w.clone()) }
+    }
+    out
+}
+
+priv fn External.fetch(x: External, uri: str) -> Answer needs { AdapterWorld } {
+    if !x.on || x.program.is_empty() { return .No }
+    let .Some(page) = track_page(uri) else { return .No }
+    let dir = place(x.out, uri)
+    // What was fetched before is played again without asking Spotify.
+    let had = kept_audio(dir)
+    if had is .Some(file) { return .Got(.File(file)) }
+    match run_fetcher(x, page, dir) {
+        .None => match kept_audio(dir) {
+            .Some(file) => .Got(.File(file)),
+            .None => .Failed("it fetched the track but wrote no file Bloodify can play"),
+        },
+        .Some(why) => .Failed(why),
+    }
+}
+
+/// The newest file a fetcher wrote there that `sound.File` can play, if any.
+fn kept_audio(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let found = ""
+    let at: i64 = 0
+    let entries = try { std.fs_ops.walk_dir(dir)? } catch { std.sys.IoError { .. } => return .None }
+    for e in entries {
+        if e.is_dir { continue }
+        let path = e.path.clone()
+        if !playable(path) { continue }
+        let when = try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+        if found.is_empty() || when > at {
+            found = path.clone()
+            at = when
+        }
+    }
+    if found.is_empty() { .None } else { .Some(found) }
+}
+
+/// Runs a fetcher for one track, into its own folder. Answers none when it worked, and why when it did not.
+priv fn run_fetcher(x: External, page: str, dir: str) -> Option<str> needs { AdapterWorld } {
+    try {
+        std.sys.Fs.remove_tree(dir)?
+        std.sys.Fs.make_dir_all(dir)?
+    } catch { e => { return .Some("its folder could not be made ($e)") } }
+    let c = std.sys.command(x.program)
+    for a in args_for(x.args, page, dir) { std.sys.arg(mut c, a) }
+    if !x.dir.is_empty() { std.sys.in_dir(mut c, x.dir) }
+    std.sys.timeout(mut c, FETCH_MOST)
+    let _ = try { std.sys.Process.run(c)? } catch {
+        std.sys.IoError { kind, .. } => { return .Some("it could not be run: ${kind.message()}") },
+        std.sys.Nonzero { output } => { return .Some(trouble_of(x.name, output)) },
+    }
+    .None
+}
+
+/// The last thing a fetcher said, in one line, for the person.
+priv fn trouble_of(name: str, o: std.sys.Output) -> str {
+    let said = if o.stderr.trim().is_empty() { o.stdout.clone() } else { o.stderr.clone() }
+    let text = said.trim()
+    if text.is_empty() { return "$name stopped with ${o.status}" }
+    let lines = text.split("\n")
+    "$name: ${lines[lines.len() - 1].trim()}"
+}

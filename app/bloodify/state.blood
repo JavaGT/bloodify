@@ -51,6 +51,13 @@ pub enum Msg {
     SoloRekey
     SoloRemove
     SoloWaited
+    /// The adapters: their settings, whether they are used, and which is asked first.
+    SourcesOpen
+    SourcesClose
+    SourcesGo
+    SourcesUse(bool)
+    SourcesFirst(bool)
+    SourcesText { which: str, text: str }
     Go(Place)
     Back
     Ahead
@@ -371,6 +378,40 @@ pub fn State.solo_step(s: State) -> SoloStep {
     }
 }
 
+/// The adapters, as the window sets them: an external program that fetches a track, whether it is used, and which way is
+/// asked first.
+pub struct SourcesView {
+    /// Its settings are open over the window.
+    pub open: bool = false
+    /// The person has switched the adapter on.
+    pub on: bool = false
+    /// The adapter is asked before Spotify's own keys.
+    pub first: bool = false
+    /// Its name in the settings.
+    pub name: str = "external"
+    /// The program to run.
+    pub program: str = ""
+    /// Its arguments, apart. `{page}` is the track's page and `{out}` the folder to write in.
+    pub args: str = ""
+    /// The folder to run it in; "" for this Mac's own.
+    pub dir: str = ""
+    /// Where it writes; "" for the usual place under this Mac's cache.
+    pub out: str = ""
+    /// Where fetched tracks lie; set at the start, not by the person.
+    pub root: str = ""
+    /// What is wrong with the settings, in the person's words.
+    pub bad: str = ""
+}
+
+/// The adapter as the library's thread wants it.
+pub fn SourcesView.sources(v: SourcesView) -> Sources {
+    Sources {
+        order: if v.first { .AdaptersFirst } else { .SpotifyFirst },
+        root: v.root.clone(),
+        external: External { on: v.on, name: v.name.clone(), program: v.program.clone(), args: args_of(v.args), dir: v.dir.clone(), out: v.out.clone() },
+    }
+}
+
 /// Why the music stands still. It stays until it is put away or a song plays.
 pub struct Halt { pub refused: Refused, pub why: str = "", pub copied: bool = false,
     /// Found out before anything was played.
@@ -502,6 +543,8 @@ pub struct State {
     pub toasts: Vec<Toast> = []
     pub halt: Option<Halt> = .None
     pub solo: SoloView = SoloView {}
+    /// The ways of getting a track's samples besides Spotify's own.
+    pub sources: SourcesView = SourcesView {}
     /// Of the account that gets song keys, and of the one that was told it gets none: a number made of its name.
     pub keys_for: u64 = 0
     pub told_for: u64 = 0
@@ -509,6 +552,8 @@ pub struct State {
     pub early: Option<List> = .None
     /// For Soloist's thread.
     pub solo_asks: Vec<ToSolo> = []
+    /// Changes to the adapters, for the library's thread.
+    pub sources_asks: Vec<Sources> = []
     pub undos: Vec<Done> = []
     pub redos: Vec<Done> = []
     pub folders: Vec<str> = []
